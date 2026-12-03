@@ -682,8 +682,8 @@ func TestPsql(t *testing.T) {
 	if got := get(t, s, http.MethodPost, "/psql").Body.String(); !strings.Contains(got, "connect to a service first") || len(started) != 0 {
 		t.Errorf("unconnected: %q, %v", got, started)
 	}
-	s.dsn, s.settings, s.image, s.readOnly = "service=x", conn.Settings{Host: "127.0.0.1", Port: 5418, User: "postgres"}, "postgres:18", true
-	for range 2 { // the second finds it running
+	s.dsn, s.settings, s.image, s.readOnly = "service=x", conn.Settings{Host: "127.0.0.1", Port: 5418, User: "postgres"}, "postgres:18", false // read-only as Writes is off
+	for range 2 {                                                                                                                              // the second finds it running
 		if got := get(t, s, http.MethodPost, "/psql").Code; got != http.StatusNoContent {
 			t.Fatalf("status = %d", got)
 		}
@@ -1089,7 +1089,7 @@ func TestRestoreButtonNeedsAWritableConnection(t *testing.T) {
 
 func TestDropdownKeepsARestoredDatabase(t *testing.T) {
 	var b strings.Builder
-	if err := serviceSelect([]string{"local"}, "local/restored").Render(context.Background(), &b); err != nil {
+	if err := serviceSelect([]string{"local"}, "local/restored", false, false).Render(context.Background(), &b); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(b.String(), `<option value="local/restored" selected>`) {
@@ -1475,5 +1475,66 @@ func TestFinishedJobTriggersOnce(t *testing.T) {
 	}
 	if got := get(t, s, http.MethodGet, "/job").Header().Get("HX-Trigger"); got != "" {
 		t.Errorf("second = %q", got)
+	}
+}
+
+func postConnectWrites(s *Server, service string) {
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/connect", strings.NewReader(url.Values{"service": {service}, "writes": {"on"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	s.Handler().ServeHTTP(w, req)
+}
+
+func TestWritesSwitch(t *testing.T) {
+	service := os.Getenv("PGIDE_TEST_SERVICE")
+	if service == "" {
+		t.Skip("PGIDE_TEST_SERVICE not set")
+	}
+	s := New()
+	defer s.Close()
+	canWrite := func() bool { // each connect closes the last one's sessions, and the temp table
+		return s.session("1").Run("create temp table writes_switch (i int)").Err == nil
+	}
+	postConnectWrites(s, service) // a first connect starts read-only, switch or not
+	if canWrite() {
+		t.Error("first connect: wrote")
+	}
+	postConnectWrites(s, service)
+	if !canWrite() {
+		t.Error("writes on: couldn't write")
+	}
+	postConnectWrites(s, service+"/postgres") // another service starts read-only again
+	if canWrite() {
+		t.Error("another service: wrote")
+	}
+}
+
+func TestWritesSwitchRendering(t *testing.T) {
+	for _, c := range []struct {
+		current          string
+		writes, readOnly bool
+		want             []string
+		wantNot          []string
+	}{
+		{"", false, false, nil, []string{"writes"}},
+		{"local", false, false, []string{`name="writes"`}, []string{" checked", " disabled>"}},
+		{"local", true, false, []string{" checked", "text-warning", "lock-open"}, []string{" disabled>"}},
+		{"live", false, true, []string{" disabled>", "Read-only in the service file"}, []string{" checked"}},
+	} {
+		var b strings.Builder
+		if err := serviceSelect([]string{"local", "live"}, c.current, c.writes, c.readOnly).Render(context.Background(), &b); err != nil {
+			t.Fatal(err)
+		}
+		toggle, _, _ := strings.Cut(b.String(), "<select") // the select has a disabled option of its own
+		for _, w := range c.want {
+			if !strings.Contains(toggle, w) {
+				t.Errorf("%+v: no %q", c, w)
+			}
+		}
+		for _, w := range c.wantNot {
+			if strings.Contains(toggle, w) {
+				t.Errorf("%+v: has %q", c, w)
+			}
+		}
 	}
 }

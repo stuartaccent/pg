@@ -20,7 +20,9 @@ localhost:5432:*:postgres:password
 
 Postgres ignores `.pgpass` unless only you can read it, so run `chmod 600 ~/.pgpass` after making it. pg warns if it's readable by others. Windows has no such rule, as `%APPDATA%` is already yours alone.
 
-To make a service read-only, for production say, add this line to it. pg shows a badge when it's on. It's a safety net rather than a lock, as `set default_transaction_read_only = off` turns it back off (Postgres 14 or later is needed for the badge).
+Every connection starts read-only: query tabs, export, the tree and psql default to read-only transactions until you click the lock before the service picker, which opens and turns orange. Clicking it reconnects, and connecting to another service locks it again. Restore, Replace and stopping a backend aren't affected.
+
+To make a service always read-only, for production say, add this line to it. The lock can't be opened there, and pg shows a badge and blocks Restore, Replace and stopping a backend. Either way it's a safety net rather than a lock, as `set default_transaction_read_only = off` turns it back off (Postgres 14 or later is needed for the badge).
 
 ```ini
 options=-c default_transaction_read_only=on

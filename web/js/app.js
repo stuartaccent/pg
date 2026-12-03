@@ -12,7 +12,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import {
 	Activity, AlignLeft, Archive, Bookmark, Box, Check, ChevronDown, Columns3, Copy, CopyX, Database, Download, Eye, FileCode, FileInput,
-	FilePen, Folder, FolderOpen, Gauge, Hash, HeartPulse, History, KeyRound, Languages, Layers, ListTree, Play, Plus, Puzzle, RefreshCw, Replace, Save,
+	FilePen, Folder, FolderOpen, Gauge, Hash, HeartPulse, History, KeyRound, Languages, Layers, ListTree, Lock, LockOpen, Play, Plus, Puzzle, RefreshCw, Replace, Save,
 	Search, Server, Settings, Shapes, ShieldCheck, Sigma, Square, SquareFunction, SquareTerminal, Star, SunMoon, Table2, Trash2, User, Users, X, Zap, createIcons,
 } from "lucide";
 import { fillParams, paramNames } from "./params.mjs";
@@ -32,7 +32,7 @@ const MIN_PANE = 80; // the smallest a dragged pane gets; what's beside it keeps
 // one with <i data-lucide="name">; createIcons swaps it for the SVG.
 const icons = {
 	Activity, AlignLeft, Archive, Bookmark, Box, Check, ChevronDown, Columns3, Copy, CopyX, Database, Download, Eye, FileCode, FileInput,
-	FilePen, Folder, FolderOpen, Gauge, Hash, HeartPulse, History, KeyRound, Languages, Layers, ListTree, Play, Plus, Puzzle, RefreshCw, Replace, Save,
+	FilePen, Folder, FolderOpen, Gauge, Hash, HeartPulse, History, KeyRound, Languages, Layers, ListTree, Lock, LockOpen, Play, Plus, Puzzle, RefreshCw, Replace, Save,
 	Search, Server, Settings, Shapes, ShieldCheck, Sigma, Square, SquareFunction, SquareTerminal, Star, SunMoon, Table2, Trash2, User, Users, X, Zap,
 };
 // Only within root: the SVGs keep data-lucide, so drawing the whole page
@@ -896,7 +896,7 @@ document.addEventListener("htmx:confirm", (event) => {
 	// Connecting elsewhere, from the picker or a job's Connect, closes every tab's session.
 	if (elt.matches("[hx-post='/connect']") && openTransactions() > 0) {
 		event.preventDefault();
-		ask("A tab has an open transaction. Connect elsewhere and roll it back?").then((ok) => {
+		ask("A tab has an open transaction. Reconnect and roll it back?").then((ok) => {
 			if (ok) event.detail.issueRequest(true);
 			else htmx.ajax("GET", "/services", { source: "#service-picker", target: "#service-picker" }); // back to the current one
 		});

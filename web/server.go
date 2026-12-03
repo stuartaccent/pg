@@ -43,7 +43,8 @@ type Server struct {
 	mu       sync.Mutex
 	service  string                                        // guarded by mu
 	base     string                                        // guarded by mu; service without any /database
-	readOnly bool                                          // guarded by mu
+	readOnly bool                                          // guarded by mu; the service file makes it so
+	writes   bool                                          // guarded by mu; the Writes switch lifts the read-only default
 	dsn      string                                        // guarded by mu
 	settings conn.Settings                                 // guarded by mu
 	image    string                                        // guarded by mu; the matching Postgres image
@@ -158,7 +159,7 @@ func (s *Server) Close() {
 func (s *Server) disconnect() {
 	s.mu.Lock()
 	sessions, cat := s.sessions, s.cat
-	s.sessions, s.cat, s.connect, s.service, s.readOnly = map[string]*session.Session{}, nil, nil, "", false
+	s.sessions, s.cat, s.connect, s.service, s.readOnly, s.writes = map[string]*session.Session{}, nil, nil, "", false, false
 	s.dsn, s.settings, s.image, s.base = "", conn.Settings{}, "", ""
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -205,13 +206,13 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	old := s.sessions
 	s.sessions = map[string]*session.Session{}
 	s.lastTab = 1
-	current, readOnly, j := s.service, s.readOnly, s.job
+	current, readOnly, writes, j := s.service, s.readOnly, s.writes, s.job
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	closeSessions(ctx, old)
 
-	render(w, r, Index(services, current, readOnly, j.view(), err))
+	render(w, r, Index(services, current, readOnly, writes, j.view(), err))
 }
 
 func (s *Server) connectService(w http.ResponseWriter, r *http.Request) {
@@ -260,12 +261,21 @@ func (s *Server) connectService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Every connection is read-only until Writes is switched on, which only
+	// sticks while reconnecting to the same service.
+	s.mu.Lock()
+	writes := r.FormValue("writes") == "on" && service == s.service && !readOnly
+	s.mu.Unlock()
+	sessionDSN := dsn
+	if !readOnly && !writes {
+		sessionDSN += " default_transaction_read_only=on" // sent to the server as a startup setting
+	}
 	connect := func(ctx context.Context) (*pgconn.PgConn, error) {
-		return conn.Open(ctx, dsn)
+		return conn.Open(ctx, sessionDSN)
 	}
 	s.disconnect()
 	s.mu.Lock()
-	s.service, s.base, s.readOnly, s.connect, s.dsn, s.settings, s.image = service, base, readOnly, connect, dsn, settings, image
+	s.service, s.base, s.readOnly, s.writes, s.connect, s.dsn, s.settings, s.image = service, base, readOnly, writes, connect, dsn, settings, image
 	s.cat = catalog.New(connect)
 	s.mu.Unlock()
 	// Reloads the tree and the dropdown. The name is for remembering, as the
@@ -294,9 +304,9 @@ func serviceList(ctx context.Context) ([]string, []dockerpg.Sandbox, error) {
 // Left on the failed choice, picking it again to retry wouldn't be a change.
 func (s *Server) connectFailed(w http.ResponseWriter, r *http.Request, services []string, err error) {
 	s.mu.Lock()
-	current := s.service
+	current, writes, readOnly := s.service, s.writes, s.readOnly
 	s.mu.Unlock()
-	render(w, r, ConnectFailed(services, current, err))
+	render(w, r, ConnectFailed(services, current, writes, readOnly, err))
 }
 
 // services lists the service file again, for after it has been edited.
@@ -307,9 +317,9 @@ func (s *Server) services(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	current := s.service
+	current, writes, readOnly := s.service, s.writes, s.readOnly
 	s.mu.Unlock()
-	render(w, r, serviceSelect(services, current))
+	render(w, r, serviceSelect(services, current, writes, readOnly))
 }
 
 // openInEditor opens path in the user's text editor. It's a variable for the tests.

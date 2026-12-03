@@ -12,7 +12,7 @@ import (
 	"pg/internal/dockerpg"
 )
 
-templ Index(services []string, current string, readOnly bool, j jobView, err error) {
+templ Index(services []string, current string, readOnly, writes bool, j jobView, err error) {
 	<!DOCTYPE html>
 	<html lang="en">
 		<head>
@@ -35,8 +35,8 @@ templ Index(services []string, current string, readOnly bool, j jobView, err err
 			<header id="toolbar" class="flex h-11 shrink-0 items-center gap-1 border-b border-base-content/10 bg-base-200 px-2">
 				<form hx-post="/connect" hx-trigger="change" hx-target="#status" class="flex items-center gap-1.5">
 					<i data-lucide="server" class="size-4 text-base-content/50" aria-hidden="true"></i>
-					<span id="service-picker">
-						@serviceSelect(services, current)
+					<span id="service-picker" class="flex items-center gap-1">
+						@serviceSelect(services, current, writes, readOnly)
 					</span>
 				</form>
 				<nav class="ml-auto flex items-center gap-0.5" aria-label="Server tools">
@@ -390,8 +390,19 @@ templ NewTab(id string) {
 }
 
 // serviceSelect is swapped as a whole, not by its options: a browser only
-// honours a disabled selected option when parsing a new select.
-templ serviceSelect(services []string, current string) {
+// honours a disabled selected option when parsing a new select. The Writes
+// switch is in the same form, so flipping it reconnects with or without it.
+templ serviceSelect(services []string, current string, writes, readOnly bool) {
+	if current != "" {
+		<label class={ "btn btn-ghost btn-sm btn-square", templ.KV("text-warning", writes), templ.KV("btn-disabled", readOnly) } title={ writesTitle(writes, readOnly) }>
+			<input type="checkbox" name="writes" class="sr-only" aria-label="Writes" checked?={ writes } disabled?={ readOnly }/>
+			if writes {
+				<i data-lucide="lock-open" class="size-4"></i>
+			} else {
+				<i data-lucide="lock" class="size-4"></i>
+			}
+		</label>
+	}
 	<select id="service" name="service" class="select select-sm w-auto" hx-get="/services" hx-trigger="focus from:window, services-changed from:body" hx-target="#service-picker">
 		<option value="" disabled selected?={ current == "" }>Choose a service…</option>
 		for _, name := range services {
@@ -401,6 +412,16 @@ templ serviceSelect(services []string, current string) {
 			<option value={ current } selected>{ current }</option>
 		}
 	</select>
+}
+
+func writesTitle(writes, readOnly bool) string {
+	switch {
+	case readOnly:
+		return "Read-only in the service file"
+	case writes:
+		return "Writes allowed: click to make read-only"
+	}
+	return "Read-only: click to allow writes"
 }
 
 // QueriesBody is the Saved queries list in the sidebar.
@@ -437,10 +458,10 @@ templ SaveStatus(err error) {
 }
 
 // ConnectFailed is the error, plus the dropdown to swap back in.
-templ ConnectFailed(services []string, current string, err error) {
+templ ConnectFailed(services []string, current string, writes, readOnly bool, err error) {
 	@ConnectStatus("", false, err)
 	<div hx-swap-oob="innerHTML:#service-picker">
-		@serviceSelect(services, current)
+		@serviceSelect(services, current, writes, readOnly)
 	</div>
 }
 

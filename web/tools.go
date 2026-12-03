@@ -58,7 +58,7 @@ func (s *Server) openPsql(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(context.Background())
 		var pty term.Term
 		var notice string
-		if pty, notice, err = startPsql(ctx, s.settings, s.readOnly, s.image, dir); err != nil {
+		if pty, notice, err = startPsql(ctx, s.settings, s.readOnly || !s.writes, s.image, dir); err != nil {
 			cancel()
 		} else {
 			s.term = &psqlTerm{pty: pty, out: make(chan []byte), done: make(chan struct{}), cancel: cancel, notice: notice}
