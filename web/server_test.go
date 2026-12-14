@@ -1087,13 +1087,35 @@ func TestRestoreButtonNeedsAWritableConnection(t *testing.T) {
 	}
 }
 
-func TestDropdownKeepsARestoredDatabase(t *testing.T) {
-	var b strings.Builder
-	if err := serviceSelect([]string{"local"}, "local/restored", false, false).Render(context.Background(), &b); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(b.String(), `<option value="local/restored" selected>`) {
-		t.Errorf("select = %q", b.String())
+func TestDatabaseDropdown(t *testing.T) {
+	for _, c := range []struct {
+		p        picker
+		want     []string
+		wantNone bool
+	}{
+		// A restored database shows as the service, plus the database.
+		{picker{Services: []string{"local"}, Current: "local/restored", Base: "local", Database: "restored", Databases: []string{"app", "restored"}},
+			[]string{`<option value="local" selected>`, `name="database"`, `<option value="restored" selected>`, `<option value="app">`}, false},
+		// One database is nothing to choose between.
+		{picker{Services: []string{"local"}, Current: "local", Base: "local", Database: "app", Databases: []string{"app"}}, []string{`<option value="local" selected>`}, true},
+		// Nor is a failed list.
+		{picker{Services: []string{"local"}, Current: "local", Base: "local", Database: "app"}, nil, true},
+		// One the list doesn't have, as it can't be connected to anymore, still shows.
+		{picker{Services: []string{"local"}, Current: "local/gone", Base: "local", Database: "gone", Databases: []string{"a", "b"}}, []string{`<option value="gone" selected>`}, false},
+	} {
+		var b strings.Builder
+		if err := serviceSelect(c.p).Render(context.Background(), &b); err != nil {
+			t.Fatal(err)
+		}
+		body := b.String()
+		for _, w := range c.want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%+v: no %q in %q", c.p, w, body)
+			}
+		}
+		if got := !strings.Contains(body, `name="database"`); got != c.wantNone {
+			t.Errorf("%+v: no dropdown = %v", c.p, got)
+		}
 	}
 }
 
@@ -1226,21 +1248,64 @@ func TestConnectToAnotherDatabaseOnAService(t *testing.T) {
 	}
 	s := New()
 	defer s.Close()
-	target := service + "/postgres"
+	// template1 is never a service's own database, which would make it the service.
+	target := service + "/template1"
 	w := postConnect(s, target)
 	if body := w.Body.String(); !strings.Contains(body, "Connected to "+target) {
 		t.Fatalf("body = %q", body)
 	}
-	if got := s.settings.Database; got != "postgres" {
+	if got := s.settings.Database; got != "template1" {
 		t.Errorf("settings say %q", got)
 	}
 	sess := s.session("1")
-	if p := sess.Run("select current_database()"); p.Err != nil || p.Rows[0][0].Text != "postgres" {
+	if p := sess.Run("select current_database()"); p.Err != nil || p.Rows[0][0].Text != "template1" {
 		t.Fatalf("page = %+v", p)
 	}
-	// What the page does next: the dropdown has to keep showing where it is.
-	if body := get(t, s, http.MethodGet, "/services").Body.String(); !strings.Contains(body, `value="`+target+`" selected`) {
+	// What the page does next: the dropdowns have to keep showing where it is.
+	body := get(t, s, http.MethodGet, "/services").Body.String()
+	if !strings.Contains(body, `value="`+service+`" selected`) || !strings.Contains(body, `value="template1" selected`) {
 		t.Errorf("services = %q", body)
+	}
+}
+
+// What the dropdowns send: the service as it is and a database, which only
+// counts if the service hasn't changed too.
+func TestDatabaseDropdownConnects(t *testing.T) {
+	service := os.Getenv("PGIDE_TEST_SERVICE")
+	if service == "" {
+		t.Skip("PGIDE_TEST_SERVICE not set")
+	}
+	s := New()
+	defer s.Close()
+	postConnect(s, service)
+	def, other := s.defaultDB, "template1" // not offered, but it can be connected to
+	send := func(db string) string {
+		return postForm(s, "/connect", url.Values{"service": {service}, "database": {db}}).Body.String()
+	}
+	if body := send(other); !strings.Contains(body, "Connected to "+service+"/"+other) {
+		t.Fatalf("other: %q", body)
+	}
+	// Back to the service's own database is the service itself, not service/db.
+	if body := send(def); !strings.Contains(body, "Connected to "+service+"<") || s.service != service {
+		t.Errorf("default: service = %q, %q", s.service, body)
+	}
+	if !slices.Contains(s.databases, def) {
+		t.Errorf("databases = %v", s.databases)
+	}
+	// As is naming it, from a job's Connect or the last session.
+	if postConnect(s, service+"/"+def); s.service != service {
+		t.Errorf("service/default: service = %q", s.service)
+	}
+}
+
+func TestDatabaseDropdownIgnoredForAnotherService(t *testing.T) {
+	t.Setenv("PGSERVICEFILE", filepath.Join(t.TempDir(), "none"))
+	s := New()
+	s.base = "a"
+	// The database is a's, so b is tried by itself.
+	body := postForm(s, "/connect", url.Values{"service": {"b"}, "database": {"x"}}).Body.String()
+	if !strings.Contains(body, `unknown service &#34;b&#34;`) {
+		t.Errorf("body = %q", body)
 	}
 }
 
@@ -1503,7 +1568,7 @@ func TestWritesSwitch(t *testing.T) {
 	if !canWrite() {
 		t.Error("writes on: couldn't write")
 	}
-	postConnectWrites(s, service+"/postgres") // another service starts read-only again
+	postConnectWrites(s, service+"/template1") // another database starts read-only again
 	if canWrite() {
 		t.Error("another service: wrote")
 	}
@@ -1522,7 +1587,7 @@ func TestWritesSwitchRendering(t *testing.T) {
 		{"live", false, true, []string{" disabled>", "Read-only in the service file"}, []string{" checked"}},
 	} {
 		var b strings.Builder
-		if err := serviceSelect([]string{"local", "live"}, c.current, c.writes, c.readOnly).Render(context.Background(), &b); err != nil {
+		if err := serviceSelect(picker{Services: []string{"local", "live"}, Current: c.current, Base: c.current, Writes: c.writes, ReadOnly: c.readOnly}).Render(context.Background(), &b); err != nil {
 			t.Fatal(err)
 		}
 		toggle, _, _ := strings.Cut(b.String(), "<select") // the select has a disabled option of its own

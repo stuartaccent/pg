@@ -12,7 +12,7 @@ import (
 	"pg/internal/dockerpg"
 )
 
-templ Index(services []string, current string, readOnly, writes bool, j jobView, err error) {
+templ Index(p picker, j jobView, err error) {
 	<!DOCTYPE html>
 	<html lang="en">
 		<head>
@@ -36,7 +36,7 @@ templ Index(services []string, current string, readOnly, writes bool, j jobView,
 				<form hx-post="/connect" hx-trigger="change" hx-target="#status" class="flex items-center gap-1.5">
 					<i data-lucide="server" class="size-4 text-base-content/50" aria-hidden="true"></i>
 					<span id="service-picker" class="flex items-center gap-1">
-						@serviceSelect(services, current, writes, readOnly)
+						@serviceSelect(p)
 					</span>
 				</form>
 				<nav class="ml-auto flex items-center gap-0.5" aria-label="Server tools">
@@ -161,10 +161,10 @@ templ Index(services []string, current string, readOnly, writes bool, j jobView,
 				<span id="status" class="flex-1 min-w-0">
 					if err != nil {
 						<span class="text-error whitespace-pre-wrap">{ err.Error() }</span>
-					} else if len(services) == 0 {
+					} else if len(p.Services) == 0 {
 						<span class="text-base-content/60">No services found in { serviceFile() }</span>
-					} else if current != "" {
-						@ConnectStatus(current, readOnly, nil)
+					} else if p.Current != "" {
+						@ConnectStatus(p.Current, p.ReadOnly, nil)
 					}
 				</span>
 				<span id="notice" class="min-w-0 max-w-[50%] truncate"></span>
@@ -392,11 +392,13 @@ templ NewTab(id string) {
 // serviceSelect is swapped as a whole, not by its options: a browser only
 // honours a disabled selected option when parsing a new select. The Writes
 // switch is in the same form, so flipping it reconnects with or without it.
-templ serviceSelect(services []string, current string, writes, readOnly bool) {
-	if current != "" {
-		<label class={ "btn btn-ghost btn-sm btn-square", templ.KV("text-warning", writes), templ.KV("btn-disabled", readOnly) } title={ writesTitle(writes, readOnly) }>
-			<input type="checkbox" name="writes" class="sr-only" aria-label="Writes" checked?={ writes } disabled?={ readOnly }/>
-			if writes {
+// The service shows without any /database, which has a dropdown of its own
+// once there's more than one database on the server to choose from.
+templ serviceSelect(p picker) {
+	if p.Current != "" {
+		<label class={ "btn btn-ghost btn-sm btn-square", templ.KV("text-warning", p.Writes), templ.KV("btn-disabled", p.ReadOnly) } title={ writesTitle(p.Writes, p.ReadOnly) }>
+			<input type="checkbox" name="writes" class="sr-only" aria-label="Writes" checked?={ p.Writes } disabled?={ p.ReadOnly }/>
+			if p.Writes {
 				<i data-lucide="lock-open" class="size-4"></i>
 			} else {
 				<i data-lucide="lock" class="size-4"></i>
@@ -404,14 +406,25 @@ templ serviceSelect(services []string, current string, writes, readOnly bool) {
 		</label>
 	}
 	<select id="service" name="service" class="select select-sm w-auto" hx-get="/services" hx-trigger="focus from:window, services-changed from:body" hx-target="#service-picker">
-		<option value="" disabled selected?={ current == "" }>Choose a service…</option>
-		for _, name := range services {
-			<option value={ name } selected?={ name == current }>{ name }</option>
+		<option value="" disabled selected?={ p.Base == "" }>Choose a service…</option>
+		for _, name := range p.Services {
+			<option value={ name } selected?={ name == p.Base }>{ name }</option>
 		}
-		if current != "" && !slices.Contains(services, current) {
-			<option value={ current } selected>{ current }</option>
+		if p.Base != "" && !slices.Contains(p.Services, p.Base) {
+			<option value={ p.Base } selected>{ p.Base }</option>
 		}
 	</select>
+	if len(p.Databases) > 1 {
+		<i data-lucide="database" class="size-4 text-base-content/50 ml-1" aria-hidden="true"></i>
+		<select name="database" class="select select-sm w-auto" aria-label="Database">
+			for _, name := range p.Databases {
+				<option value={ name } selected?={ name == p.Database }>{ name }</option>
+			}
+			if !slices.Contains(p.Databases, p.Database) {
+				<option value={ p.Database } selected>{ p.Database }</option>
+			}
+		</select>
+	}
 }
 
 func writesTitle(writes, readOnly bool) string {
@@ -458,10 +471,10 @@ templ SaveStatus(err error) {
 }
 
 // ConnectFailed is the error, plus the dropdown to swap back in.
-templ ConnectFailed(services []string, current string, writes, readOnly bool, err error) {
+templ ConnectFailed(p picker, err error) {
 	@ConnectStatus("", false, err)
 	<div hx-swap-oob="innerHTML:#service-picker">
-		@serviceSelect(services, current, writes, readOnly)
+		@serviceSelect(p)
 	</div>
 }
 

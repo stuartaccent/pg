@@ -40,22 +40,24 @@ type Server struct {
 	// cancelled. Without it, as in a browser, only saved queries can be opened.
 	OpenFile func(dir string) (string, error)
 
-	mu       sync.Mutex
-	service  string                                        // guarded by mu
-	base     string                                        // guarded by mu; service without any /database
-	readOnly bool                                          // guarded by mu; the service file makes it so
-	writes   bool                                          // guarded by mu; the Writes switch lifts the read-only default
-	dsn      string                                        // guarded by mu
-	settings conn.Settings                                 // guarded by mu
-	image    string                                        // guarded by mu; the matching Postgres image
-	connect  func(context.Context) (*pgconn.PgConn, error) // guarded by mu; nil until connected
-	sessions map[string]*session.Session                   // guarded by mu; by tab id
-	cat      *catalog.Catalog                              // guarded by mu
-	lastTab  int                                           // guarded by mu
-	job      *job                                          // guarded by mu; the latest one
-	exportTo map[string]string                             // guarded by mu; where a tab's export was told to go
-	hist     *history.Store                                // guarded by mu; nil until first used
-	term     *psqlTerm                                     // guarded by mu; nil until the psql tab opens
+	mu        sync.Mutex
+	service   string                                        // guarded by mu
+	base      string                                        // guarded by mu; service without any /database
+	readOnly  bool                                          // guarded by mu; the service file makes it so
+	writes    bool                                          // guarded by mu; the Writes switch lifts the read-only default
+	dsn       string                                        // guarded by mu
+	settings  conn.Settings                                 // guarded by mu
+	defaultDB string                                        // guarded by mu; the database base reaches with none named
+	databases []string                                      // guarded by mu; what the database dropdown offers
+	image     string                                        // guarded by mu; the matching Postgres image
+	connect   func(context.Context) (*pgconn.PgConn, error) // guarded by mu; nil until connected
+	sessions  map[string]*session.Session                   // guarded by mu; by tab id
+	cat       *catalog.Catalog                              // guarded by mu
+	lastTab   int                                           // guarded by mu
+	job       *job                                          // guarded by mu; the latest one
+	exportTo  map[string]string                             // guarded by mu; where a tab's export was told to go
+	hist      *history.Store                                // guarded by mu; nil until first used
+	term      *psqlTerm                                     // guarded by mu; nil until the psql tab opens
 }
 
 func New() *Server {
@@ -160,7 +162,7 @@ func (s *Server) disconnect() {
 	s.mu.Lock()
 	sessions, cat := s.sessions, s.cat
 	s.sessions, s.cat, s.connect, s.service, s.readOnly, s.writes = map[string]*session.Session{}, nil, nil, "", false, false
-	s.dsn, s.settings, s.image, s.base = "", conn.Settings{}, "", ""
+	s.dsn, s.settings, s.image, s.base, s.defaultDB, s.databases = "", conn.Settings{}, "", "", "", nil
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -206,17 +208,25 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	old := s.sessions
 	s.sessions = map[string]*session.Session{}
 	s.lastTab = 1
-	current, readOnly, writes, j := s.service, s.readOnly, s.writes, s.job
+	p, j := s.pickerLocked(services), s.job
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	closeSessions(ctx, old)
 
-	render(w, r, Index(services, current, readOnly, writes, j.view(), err))
+	render(w, r, Index(p, j.view(), err))
 }
 
 func (s *Server) connectService(w http.ResponseWriter, r *http.Request) {
 	service := r.FormValue("service")
+	// The database dropdown sends the service as it is, plus the database. A
+	// different service in the other dropdown means that's what changed, so the
+	// database, which is the old server's, is ignored.
+	s.mu.Lock()
+	if db := r.FormValue("database"); db != "" && service == s.base && db != s.defaultDB {
+		service += "/" + db
+	}
+	s.mu.Unlock()
 	services, sandboxes, err := serviceList(r.Context())
 	// service/database reaches another database on a service's server, for
 	// connecting to one that's just been restored. A service can have a slash in
@@ -236,6 +246,16 @@ func (s *Server) connectService(w http.ResponseWriter, r *http.Request) {
 	if i := slices.IndexFunc(sandboxes, func(sb dockerpg.Sandbox) bool { return sb.Name == base }); i >= 0 {
 		dsn = sandboxes[i].DSN()
 	}
+	baseSettings, err := conn.SettingsFor(dsn)
+	if err != nil {
+		s.connectFailed(w, r, services, err)
+		return
+	}
+	// Named the database it reaches anyway, it's the service itself, so the
+	// Writes switch and the dropdown treat the two alike.
+	if database == baseSettings.Database {
+		service, database = base, ""
+	}
 	if database != "" {
 		dsn = conn.WithDatabase(dsn, database)
 	}
@@ -251,6 +271,7 @@ func (s *Server) connectService(w http.ResponseWriter, r *http.Request) {
 	}
 	readOnly := conn.ReadOnly(c)
 	image := dockerpg.Image(c.ParameterStatus("server_version"))
+	databases, _ := conn.Databases(ctx, c) // without them, there's just no dropdown
 	_ = c.Close(ctx)
 	settings, err := conn.SettingsFor(dsn)
 	if err == nil && strings.HasPrefix(dsn, "service=") { // a sandbox's isn't, and needs no ssl
@@ -276,6 +297,7 @@ func (s *Server) connectService(w http.ResponseWriter, r *http.Request) {
 	s.disconnect()
 	s.mu.Lock()
 	s.service, s.base, s.readOnly, s.writes, s.connect, s.dsn, s.settings, s.image = service, base, readOnly, writes, connect, dsn, settings, image
+	s.defaultDB, s.databases = baseSettings.Database, databases
 	s.cat = catalog.New(connect)
 	s.mu.Unlock()
 	// Reloads the tree and the dropdown. The name is for remembering, as the
@@ -304,9 +326,9 @@ func serviceList(ctx context.Context) ([]string, []dockerpg.Sandbox, error) {
 // Left on the failed choice, picking it again to retry wouldn't be a change.
 func (s *Server) connectFailed(w http.ResponseWriter, r *http.Request, services []string, err error) {
 	s.mu.Lock()
-	current, writes, readOnly := s.service, s.writes, s.readOnly
+	p := s.pickerLocked(services)
 	s.mu.Unlock()
-	render(w, r, ConnectFailed(services, current, writes, readOnly, err))
+	render(w, r, ConnectFailed(p, err))
 }
 
 // services lists the service file again, for after it has been edited.
@@ -317,9 +339,25 @@ func (s *Server) services(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	current, writes, readOnly := s.service, s.writes, s.readOnly
+	p := s.pickerLocked(services)
 	s.mu.Unlock()
-	render(w, r, serviceSelect(services, current, writes, readOnly))
+	render(w, r, serviceSelect(p))
+}
+
+// picker is what the toolbar's dropdowns show.
+type picker struct {
+	Services  []string
+	Current   string // the connection, as service or service/database; "" if none
+	Base      string // Current without any /database
+	Database  string // the database connected to
+	Databases []string
+	Writes    bool
+	ReadOnly  bool
+}
+
+// pickerLocked returns the dropdowns' state. s.mu must be held.
+func (s *Server) pickerLocked(services []string) picker {
+	return picker{Services: services, Current: s.service, Base: s.base, Database: s.settings.Database, Databases: s.databases, Writes: s.writes, ReadOnly: s.readOnly}
 }
 
 // openInEditor opens path in the user's text editor. It's a variable for the tests.

@@ -944,11 +944,13 @@ document.addEventListener("connected", (event) => {
 	resetTree();
 });
 
-// Picks up the last service, unless it has gone from the service file.
+// Picks up the last service, unless it has gone from the service file. A
+// database on one is saved as service/database, which isn't an option itself.
 function reconnect() {
 	const select = document.querySelector("select[name=service]");
 	const saved = localStorage.getItem("service");
-	if (select.value || ![...select.options].some((option) => option.value === saved)) return;
-	select.value = saved;
-	select.dispatchEvent(new Event("change", { bubbles: true }));
+	if (select.value || !saved) return;
+	const has = (value) => [...select.options].some((option) => option.value === value);
+	if (!has(saved) && !(saved.includes("/") && has(saved.slice(0, saved.lastIndexOf("/"))))) return;
+	htmx.ajax("POST", "/connect", { target: "#status", values: { service: saved } });
 }

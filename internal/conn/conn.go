@@ -160,6 +160,23 @@ func noticeText(n *pgconn.Notice) string {
 	return text
 }
 
+// Databases returns the databases on c's server that c's user can connect to,
+// sorted. Whether a password reaches them is only known by trying.
+func Databases(ctx context.Context, c *pgconn.PgConn) ([]string, error) {
+	res := c.Exec(ctx, `select datname from pg_database
+		where datallowconn and not datistemplate and has_database_privilege(datname, 'connect')
+		order by 1`)
+	results, err := res.ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, r := range results[0].Rows {
+		names = append(names, string(r[0]))
+	}
+	return names, nil
+}
+
 // Alive reports whether c still works. Asking the server is the only way to
 // know: a connection that was ended, by a restart say, looks fine until used.
 func Alive(ctx context.Context, c *pgconn.PgConn) bool {
